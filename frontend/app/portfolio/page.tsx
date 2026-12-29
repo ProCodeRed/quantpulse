@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,6 +9,7 @@ import {
   Download,
   Pencil,
   Plus,
+  Radio,
   RefreshCw,
   Trash2,
   TrendingDown,
@@ -35,6 +36,13 @@ export default function PortfolioPage() {
   const [symbols, setSymbols] = useState<SymbolSignalSummary[]>([]);
   const [usdToInr, setUsdToInr] = useState(84);
 
+  // Live quote polling
+  const [pollSeconds, setPollSeconds] = useState<number>(30); // 0 = off
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [flashes, setFlashes] = useState<Record<number, "up" | "down">>({});
+  const prevPricesRef = useRef<Record<number, number>>({});
+
   // Modal state
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<PortfolioPosition | null>(null);
@@ -49,15 +57,61 @@ export default function PortfolioPage() {
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const [pf, syms] = await Promise.all([api.getPortfolio(usdToInr), api.listSymbols()]);
+  const applySummary = useCallback((pf: PortfolioSummary) => {
+    const nextFlashes: Record<number, "up" | "down"> = {};
+    for (const pos of pf.positions) {
+      const prev = prevPricesRef.current[pos.id];
+      if (prev !== undefined && pos.current_price !== prev) {
+        nextFlashes[pos.id] = pos.current_price > prev ? "up" : "down";
+      }
+      prevPricesRef.current[pos.id] = pos.current_price;
+    }
     setData(pf);
-    setSymbols(syms);
-  }, [usdToInr]);
+    setLastUpdated(
+      new Date(pf.as_of).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    );
+    if (Object.keys(nextFlashes).length > 0) {
+      setFlashes(nextFlashes);
+      setTimeout(() => setFlashes({}), 1200);
+    }
+  }, []);
+
+  const load = useCallback(
+    async (useLive = pollSeconds > 0) => {
+      setRefreshing(true);
+      try {
+        const [pf, syms] = await Promise.all([
+          api.getPortfolio(usdToInr, useLive),
+          api.listSymbols(),
+        ]);
+        applySummary(pf);
+        setSymbols(syms);
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [usdToInr, pollSeconds, applySummary]
+  );
 
   useEffect(() => {
-    if (user) load().catch(() => {});
-  }, [user, load]);
+    if (user) load(pollSeconds > 0).catch(() => {});
+  }, [user, usdToInr]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-refresh interval when Live mode is active
+  useEffect(() => {
+    if (!user || pollSeconds <= 0) return;
+    const id = setInterval(() => {
+      api
+        .getPortfolio(usdToInr, true)
+        .then(applySummary)
+        .catch(() => {});
+    }, pollSeconds * 1000);
+    return () => clearInterval(id);
+  }, [user, usdToInr, pollSeconds, applySummary]);
 
   const openAdd = () => {
     setEditing(null);
@@ -98,7 +152,7 @@ export default function PortfolioPage() {
           buy_date: buyDate || null,
           notes,
         });
-        setData(updated);
+        applySummary(updated);
       } else {
         const updated = await api.addPosition({
           ticker: ticker.trim().toUpperCase(),
@@ -108,7 +162,10 @@ export default function PortfolioPage() {
           buy_date: buyDate || null,
           notes,
         });
-        setData(updated);
+        applySummary(updated);
+        if (pollSeconds > 0) {
+          api.getPortfolio(usdToInr, true).then(applySummary).catch(() => {});
+        }
       }
       setShowModal(false);
     } catch (err) {
@@ -120,7 +177,7 @@ export default function PortfolioPage() {
 
   const handleDelete = async (id: number) => {
     await api.deletePosition(id);
-    await load();
+    await load(pollSeconds > 0);
   };
 
   const handleSyncPosition = async (pos: PortfolioPosition) => {
@@ -129,7 +186,7 @@ export default function PortfolioPage() {
     setBanner(null);
     try {
       const updated = await api.syncPosition(pos.id);
-      setData(updated);
+      applySummary(updated);
       setBanner(`Synced live market data & ML signal for ${pos.ticker}.`);
       setTimeout(() => setBanner(null), 4000);
     } catch (err) {
@@ -140,21 +197,54 @@ export default function PortfolioPage() {
   };
 
   const pnlUp = (data?.total_unrealized_pnl_usd || 0) >= 0;
+  const dayUp = (data?.total_day_pnl_usd || 0) >= 0;
 
   return (
     <AppShell>
       <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight flex items-center gap-2.5">
               <Briefcase className="h-6 w-6 text-emerald-400" />
               My Portfolio
             </h1>
             <p className="text-sm mt-1" style={{ color: "var(--muted)" }}>
-              Track your current holdings with live P&amp;L, ATR risk levels, and ML-powered hold / trim / add guidance.
+              Live-refreshed intraday quotes, Day P&amp;L, unrealized P&amp;L, and ML hold / trim / add guidance.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+            {/* Live Auto-Refresh Control */}
+            <div className="flex items-center gap-1.5 text-xs card-subtle px-2.5 py-1.5">
+              <Radio
+                className={`h-3.5 w-3.5 ${pollSeconds > 0 ? "text-emerald-400 animate-pulse" : ""}`}
+                style={{ color: pollSeconds > 0 ? "var(--buy)" : "var(--muted)" }}
+              />
+              <span className="font-medium" style={{ color: pollSeconds > 0 ? "var(--buy)" : "var(--muted)" }}>
+                {pollSeconds > 0 ? "Live" : "Paused"}
+              </span>
+              <select
+                value={pollSeconds}
+                onChange={(e) => setPollSeconds(Number(e.target.value))}
+                className="bg-transparent outline-none font-mono text-[11px] cursor-pointer"
+                style={{ color: "var(--text-secondary)" }}
+                title="Auto-refresh interval"
+              >
+                <option value={15}>15s</option>
+                <option value={30}>30s</option>
+                <option value={60}>60s</option>
+                <option value={0}>Off</option>
+              </select>
+            </div>
+
+            <button
+              onClick={() => load(true)}
+              disabled={refreshing}
+              className="btn-ghost px-2.5 py-2 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              title="Refresh live quotes now"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            </button>
+
             <div className="flex items-center gap-1.5 text-xs card-subtle px-2.5 py-1.5">
               <span style={{ color: "var(--muted)" }}>USD/INR</span>
               <input
@@ -167,12 +257,13 @@ export default function PortfolioPage() {
                 className="w-12 bg-transparent text-right font-mono font-semibold outline-none tabular-nums"
               />
             </div>
+
             <button
               onClick={() => api.downloadFile("/api/portfolio/export.csv", "quantpulse-portfolio.csv")}
-              className="btn-ghost px-3.5 py-2 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              className="btn-ghost px-3 py-2 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
-              Export CSV
+              CSV
             </button>
             <button
               onClick={openAdd}
@@ -183,6 +274,22 @@ export default function PortfolioPage() {
             </button>
           </div>
         </div>
+
+        {/* Live Status Bar */}
+        {data && (
+          <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: "var(--muted)" }}>
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ background: data.live_quotes_count > 0 ? "var(--buy)" : "var(--hold)" }}
+              />
+              {data.live_quotes_count > 0
+                ? `${data.live_quotes_count}/${data.total_positions} live intraday quotes via Yahoo Finance (15s cache)`
+                : "Showing stored daily bar closes — enable Live to fetch intraday quotes"}
+            </span>
+            {lastUpdated && <span className="font-mono">Updated {lastUpdated}</span>}
+          </div>
+        )}
 
         {banner && (
           <div className="card px-4 py-3 text-xs font-medium" style={{ background: "var(--buy-soft)", color: "var(--buy)", borderColor: "transparent" }}>
@@ -196,70 +303,84 @@ export default function PortfolioPage() {
         )}
 
         {!data ? (
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[1, 2, 3, 4].map((i) => (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            {[1, 2, 3, 4, 5].map((i) => (
               <div key={i} className="card h-28 animate-pulse" />
             ))}
           </div>
         ) : (
           <>
             {/* Summary KPIs */}
-            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="card p-5 space-y-1">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              <div className="card p-4 space-y-1">
                 <p className="text-xs" style={{ color: "var(--muted)" }}>
-                  Portfolio Value (USD eq.)
+                  Portfolio Value
                 </p>
-                <p className="text-2xl font-semibold tabular-nums">
+                <p className="text-xl font-semibold tabular-nums">
                   ${data.total_market_value_usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </p>
-                <p className="text-xs" style={{ color: "var(--muted)" }}>
-                  Across {data.total_positions} active holding{data.total_positions !== 1 ? "s" : ""}
+                <p className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  {data.total_positions} active holding{data.total_positions !== 1 ? "s" : ""}
                 </p>
               </div>
-              <div className="card p-5 space-y-1">
+              <div className="card p-4 space-y-1">
                 <p className="text-xs" style={{ color: "var(--muted)" }}>
-                  Total Cost Basis (USD eq.)
+                  Cost Basis
                 </p>
-                <p className="text-2xl font-semibold tabular-nums">
+                <p className="text-xl font-semibold tabular-nums">
                   ${data.total_cost_basis_usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </p>
-                <p className="text-xs" style={{ color: "var(--muted)" }}>
-                  FX rate ₹{data.usd_to_inr_rate} / $1
+                <p className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  USD eq. @ ₹{data.usd_to_inr_rate}
                 </p>
               </div>
-              <div className="card p-5 space-y-1">
+              <div className="card p-4 space-y-1">
+                <p className="text-xs" style={{ color: "var(--muted)" }}>
+                  Today&apos;s Day P&amp;L
+                </p>
+                <p
+                  className="text-xl font-semibold tabular-nums flex items-center gap-1"
+                  style={{ color: dayUp ? "var(--buy)" : "var(--sell)" }}
+                >
+                  {dayUp ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />}
+                  {dayUp ? "+" : ""}${data.total_day_pnl_usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </p>
+                <p className="text-[11px]" style={{ color: "var(--muted)" }}>
+                  vs. previous close
+                </p>
+              </div>
+              <div className="card p-4 space-y-1">
                 <p className="text-xs" style={{ color: "var(--muted)" }}>
                   Unrealized P&amp;L
                 </p>
                 <p
-                  className="text-2xl font-semibold tabular-nums flex items-center gap-1.5"
+                  className="text-xl font-semibold tabular-nums flex items-center gap-1"
                   style={{ color: pnlUp ? "var(--buy)" : "var(--sell)" }}
                 >
-                  {pnlUp ? <TrendingUp className="h-5 w-5" /> : <TrendingDown className="h-5 w-5" />}
                   {pnlUp ? "+" : ""}${data.total_unrealized_pnl_usd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </p>
-                <p className="text-xs tabular-nums" style={{ color: pnlUp ? "var(--buy)" : "var(--sell)" }}>
+                <p className="text-[11px] tabular-nums" style={{ color: pnlUp ? "var(--buy)" : "var(--sell)" }}>
                   {pnlUp ? "+" : ""}
-                  {data.total_return_pct.toFixed(2)}% overall return
+                  {data.total_return_pct.toFixed(2)}% overall
                 </p>
               </div>
-              <div className="card p-5 space-y-1">
+              <div className="card p-4 space-y-1">
                 <p className="text-xs" style={{ color: "var(--muted)" }}>
                   ML Action Signals
                 </p>
-                <div className="flex items-baseline gap-3 mt-1 tabular-nums">
-                  <span className="text-xl font-semibold" style={{ color: "var(--buy)" }}>
+                <div className="flex items-baseline gap-2.5 mt-1 tabular-nums">
+                  <span className="text-lg font-semibold" style={{ color: "var(--buy)" }}>
                     {data.add_signals_count} Add
                   </span>
-                  <span className="text-sm font-medium" style={{ color: "var(--hold)" }}>
+                  <span className="text-xs font-medium" style={{ color: "var(--hold)" }}>
                     {data.hold_count} Hold
                   </span>
-                  <span className="text-sm font-semibold" style={{ color: "var(--sell)" }}>
+                  <span className="text-xs font-semibold" style={{ color: "var(--sell)" }}>
                     {data.exit_alerts_count} Alert
                   </span>
                 </div>
-                <p className="text-xs" style={{ color: "var(--muted)" }}>
-                  Model {data.active_model_version || "N/A"}
+                <p className="text-[11px] truncate" style={{ color: "var(--muted)" }}>
+                  {data.active_model_version || "N/A"}
                 </p>
               </div>
             </div>
@@ -268,16 +389,12 @@ export default function PortfolioPage() {
               <div className="card p-12 text-center space-y-3">
                 <Briefcase className="h-8 w-8 mx-auto text-emerald-400" />
                 <p className="text-sm font-medium">No holdings in your portfolio yet</p>
-                <p className="text-xs" style={{ color: "var(--muted)" }}>
-                  Add your current shares and average buy price to track P&amp;L and ML entry/exit alerts.
-                </p>
                 <button onClick={openAdd} className="btn-primary px-4 py-2 text-xs cursor-pointer">
                   Add your first holding
                 </button>
               </div>
             ) : (
               <>
-                {/* Allocation Chart + Quick Alerts */}
                 <div className="grid lg:grid-cols-12 gap-5">
                   <div className="lg:col-span-5 card p-5 sm:p-6 flex flex-col">
                     <h2 className="font-semibold text-sm mb-2">Portfolio Allocation</h2>
@@ -313,10 +430,7 @@ export default function PortfolioPage() {
                       {data.positions.map((p, idx) => (
                         <div key={p.id} className="flex items-center justify-between text-xs">
                           <span className="flex items-center gap-2">
-                            <span
-                              className="h-2.5 w-2.5 rounded-full"
-                              style={{ background: PIE_COLORS[idx % PIE_COLORS.length] }}
-                            />
+                            <span className="h-2.5 w-2.5 rounded-full" style={{ background: PIE_COLORS[idx % PIE_COLORS.length] }} />
                             <span className="font-medium">{p.ticker}</span>
                           </span>
                           <span className="tabular-nums" style={{ color: "var(--muted)" }}>
@@ -355,7 +469,7 @@ export default function PortfolioPage() {
                               <p className="text-[11px] mt-1" style={{ color: "var(--muted)" }}>
                                 {p.has_ml_data
                                   ? `SL ${currencySymbol(p.currency)}${p.stop_loss?.toFixed(2)} · TP ${currencySymbol(p.currency)}${p.take_profit?.toFixed(2)} · RSI ${p.rsi_14}`
-                                  : "Upload CSV or sync live Yahoo Finance data to unlock ML signals."}
+                                  : "Click Sync Live in the table below to unlock ML signals."}
                               </p>
                             </div>
                             <span
@@ -395,8 +509,22 @@ export default function PortfolioPage() {
                         {data.positions.map((p) => {
                           const cur = currencySymbol(p.currency);
                           const up = p.unrealized_pnl >= 0;
+                          const dUp = (p.day_change_pct || 0) >= 0;
+                          const flash = flashes[p.id];
                           return (
-                            <tr key={p.id} className="border-t hover:bg-emerald-500/[0.03]" style={{ borderColor: "var(--border)" }}>
+                            <tr
+                              key={p.id}
+                              className="border-t transition-colors duration-500"
+                              style={{
+                                borderColor: "var(--border)",
+                                background:
+                                  flash === "up"
+                                    ? "var(--buy-soft)"
+                                    : flash === "down"
+                                    ? "var(--sell-soft)"
+                                    : "transparent",
+                              }}
+                            >
                               <td className="py-3 px-4">
                                 <p className="font-semibold text-sm">{p.ticker}</p>
                                 <p className="text-[11px]" style={{ color: "var(--muted)" }}>
@@ -408,9 +536,28 @@ export default function PortfolioPage() {
                                 {cur}
                                 {p.avg_buy_price.toFixed(2)}
                               </td>
-                              <td className="py-3 px-4 tabular-nums font-medium">
-                                {cur}
-                                {p.current_price.toFixed(2)}
+                              <td className="py-3 px-4 tabular-nums">
+                                <div className="flex items-center gap-1.5 font-medium">
+                                  <span>
+                                    {cur}
+                                    {p.current_price.toFixed(2)}
+                                  </span>
+                                  {p.quote_source === "live_quote" && (
+                                    <span
+                                      className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                                      title="Live Yahoo Finance intraday quote"
+                                    />
+                                  )}
+                                </div>
+                                {p.day_change_pct != null && (
+                                  <p
+                                    className="text-[10px]"
+                                    style={{ color: dUp ? "var(--buy)" : "var(--sell)" }}
+                                  >
+                                    {dUp ? "+" : ""}
+                                    {p.day_change_pct.toFixed(2)}% today
+                                  </p>
+                                )}
                               </td>
                               <td className="py-3 px-4 tabular-nums font-semibold">
                                 {cur}

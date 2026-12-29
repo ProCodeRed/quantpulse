@@ -257,6 +257,10 @@ class PositionOut(BaseModel):
     buy_date: Optional[date] = None
     notes: str
     current_price: float
+    prev_close: Optional[float] = None
+    day_change_pct: Optional[float] = None
+    day_pnl: float = 0.0
+    quote_source: str = "db_bar"
     cost_basis: float
     market_value: float
     market_value_usd: float
@@ -283,9 +287,13 @@ class PortfolioSummaryOut(BaseModel):
     total_cost_basis_usd: float
     total_market_value_usd: float
     total_unrealized_pnl_usd: float
+    total_day_pnl_usd: float = 0.0
     total_return_pct: float
     exit_alerts_count: int
     add_signals_count: int
     hold_count: int
+    live_quotes_enabled: bool = False
+    live_quotes_count: int = 0
+    as_of: datetime
     active_model_version: Optional[str] = None
     positions: list[PositionOut]

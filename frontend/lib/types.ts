@@ -194,6 +194,10 @@ export interface PortfolioPosition {
   buy_date: string | null;
   notes: string;
   current_price: number;
+  prev_close: number | null;
+  day_change_pct: number | null;
+  day_pnl: number;
+  quote_source: string;
   cost_basis: number;
   market_value: number;
   market_value_usd: number;
@@ -220,10 +224,14 @@ export interface PortfolioSummary {
   total_cost_basis_usd: number;
   total_market_value_usd: number;
   total_unrealized_pnl_usd: number;
+  total_day_pnl_usd: number;
   total_return_pct: number;
   exit_alerts_count: number;
   add_signals_count: number;
   hold_count: number;
+  live_quotes_enabled: boolean;
+  live_quotes_count: number;
+  as_of: string;
   active_model_version: string | null;
   positions: PortfolioPosition[];
 }

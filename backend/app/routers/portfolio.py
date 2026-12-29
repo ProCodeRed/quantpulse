@@ -1,5 +1,9 @@
 import csv
 import io
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -14,6 +18,32 @@ from ..schemas import PortfolioSummaryOut, PositionCreate, PositionOut, Position
 from .data import _normalize_df, _upsert_bars
 
 router = APIRouter(prefix="/api/portfolio", tags=["Portfolio"])
+
+_QUOTE_CACHE: dict[str, tuple[float, float, float | None]] = {}
+_CACHE_LOCK = threading.Lock()
+_CACHE_TTL_SECONDS = 15.0
+
+
+def _fetch_live_quote(ticker: str) -> tuple[float, float | None] | None:
+    """Return (last_price, prev_close) using Yahoo Finance fast_info with 15s cache."""
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _QUOTE_CACHE.get(ticker)
+        if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
+            return cached[1], cached[2]
+    try:
+        fi = yf.Ticker(ticker).fast_info
+        last_p = fi.get("lastPrice") or fi.get("last_price")
+        prev_c = fi.get("previousClose") or fi.get("previous_close")
+        if last_p is None or float(last_p) <= 0:
+            return None
+        last_val = round(float(last_p), 2)
+        prev_val = round(float(prev_c), 2) if prev_c and float(prev_c) > 0 else None
+        with _CACHE_LOCK:
+            _QUOTE_CACHE[ticker] = (now, last_val, prev_val)
+        return last_val, prev_val
+    except Exception:
+        return None
 
 
 def _try_sync_symbol_live(db: Session, ticker_clean: str, preferred_currency: str | None = None) -> tuple[Symbol | None, int]:
@@ -96,7 +126,12 @@ def _build_recommendation(
     return "Hold Position", "neutral"
 
 
-def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> PortfolioSummaryOut:
+def _compute_portfolio(
+    db: Session,
+    user: User,
+    usd_to_inr: float = 84.0,
+    live: bool = False,
+) -> PortfolioSummaryOut:
     positions = (
         db.query(PortfolioPosition)
         .filter(PortfolioPosition.user_id == user.id)
@@ -106,9 +141,20 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
     mv = get_active_model(db)
     symbols_by_ticker = {s.ticker: s for s in db.query(Symbol).all()}
 
+    live_quotes: dict[str, tuple[float, float | None]] = {}
+    if live and positions:
+        unique_tickers = sorted({p.ticker for p in positions})
+        with ThreadPoolExecutor(max_workers=min(6, len(unique_tickers))) as pool:
+            results = list(pool.map(_fetch_live_quote, unique_tickers))
+        for t, q in zip(unique_tickers, results):
+            if q is not None:
+                live_quotes[t] = q
+
     enriched: list[dict] = []
     total_mv_usd = 0.0
     total_cost_usd = 0.0
+    total_day_pnl_usd = 0.0
+    live_count = 0
     exit_alerts = add_signals = hold_count = 0
 
     for pos in positions:
@@ -117,6 +163,8 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
         name = pos.ticker
         currency = pos.currency.upper()
         current_price = pos.avg_buy_price
+        prev_close: float | None = None
+        quote_source = "avg_cost"
         signal = "HOLD"
         confidence = 0.0
         stop_loss = None
@@ -126,15 +174,34 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
         if sym:
             name = sym.name
             currency = sym.currency.upper()
-            summary, _, _ = analyze_symbol(db, sym, mv, series_limit=1)
+            summary, _, _ = analyze_symbol(db, sym, mv, series_limit=2)
             if summary.last_close is not None:
                 has_ml = mv is not None
                 current_price = summary.last_close
+                if summary.day_change_pct is not None and abs(1 + summary.day_change_pct / 100) > 1e-6:
+                    prev_close = round(summary.last_close / (1 + summary.day_change_pct / 100), 2)
+                quote_source = "db_bar"
                 signal = summary.signal
                 confidence = summary.confidence
                 stop_loss = summary.stop_loss
                 take_profit = summary.take_profit
                 rsi_14 = summary.rsi_14
+
+        if pos.ticker in live_quotes:
+            lq_price, lq_prev = live_quotes[pos.ticker]
+            current_price = lq_price
+            if lq_prev is not None:
+                prev_close = lq_prev
+            quote_source = "live_quote"
+            live_count += 1
+
+        day_change_pct = (
+            round(((current_price - prev_close) / prev_close) * 100, 2)
+            if prev_close and prev_close > 0
+            else None
+        )
+        day_pnl = (current_price - prev_close) * pos.shares if prev_close and prev_close > 0 else 0.0
+        total_day_pnl_usd += _to_usd(day_pnl, currency, usd_to_inr)
 
         cost_basis = pos.shares * pos.avg_buy_price
         market_value = pos.shares * current_price
@@ -160,6 +227,10 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
                 "name": name,
                 "currency": currency,
                 "current_price": current_price,
+                "prev_close": prev_close,
+                "day_change_pct": day_change_pct,
+                "day_pnl": day_pnl,
+                "quote_source": quote_source,
                 "cost_basis": cost_basis,
                 "market_value": market_value,
                 "cost_usd": cost_usd,
@@ -192,6 +263,10 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
                 buy_date=pos.buy_date,
                 notes=pos.notes,
                 current_price=round(item["current_price"], 2),
+                prev_close=item["prev_close"],
+                day_change_pct=item["day_change_pct"],
+                day_pnl=round(item["day_pnl"], 2),
+                quote_source=item["quote_source"],
                 cost_basis=round(item["cost_basis"], 2),
                 market_value=round(item["market_value"], 2),
                 market_value_usd=round(item["mv_usd"], 2),
@@ -222,10 +297,14 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
         total_cost_basis_usd=round(total_cost_usd, 2),
         total_market_value_usd=round(total_mv_usd, 2),
         total_unrealized_pnl_usd=round(total_pnl_usd, 2),
+        total_day_pnl_usd=round(total_day_pnl_usd, 2),
         total_return_pct=round(total_ret_pct, 2),
         exit_alerts_count=exit_alerts,
         add_signals_count=add_signals,
         hold_count=hold_count,
+        live_quotes_enabled=live,
+        live_quotes_count=live_count,
+        as_of=datetime.now(timezone.utc),
         active_model_version=mv.version_tag if mv else None,
         positions=out_positions,
     )
@@ -234,10 +313,11 @@ def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> Por
 @router.get("", response_model=PortfolioSummaryOut)
 def get_portfolio(
     usd_to_inr: float = Query(84.0, ge=10.0, le=200.0),
+    live: bool = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return _compute_portfolio(db, current_user, usd_to_inr=usd_to_inr)
+    return _compute_portfolio(db, current_user, usd_to_inr=usd_to_inr, live=live)
 
 
 @router.post("", response_model=PortfolioSummaryOut, status_code=status.HTTP_201_CREATED)

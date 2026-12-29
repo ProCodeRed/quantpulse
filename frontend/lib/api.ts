@@ -161,8 +161,8 @@ export const api = {
     request<ModelVersion>(`/api/models/${modelId}/activate`, { method: "POST" }),
 
   // Current Portfolio Holdings
-  getPortfolio: (usdToInr = 84) =>
-    request<PortfolioSummary>(`/api/portfolio?usd_to_inr=${usdToInr}`),
+  getPortfolio: (usdToInr = 84, live = false) =>
+    request<PortfolioSummary>(`/api/portfolio?usd_to_inr=${usdToInr}&live=${live}`),
   addPosition: (payload: {
     ticker: string;
     shares: number;

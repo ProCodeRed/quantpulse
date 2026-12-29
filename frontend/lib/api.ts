@@ -191,4 +191,6 @@ export const api = {
     }),
   deletePosition: (id: number) =>
     request<void>(`/api/portfolio/${id}`, { method: "DELETE" }),
+  syncPosition: (id: number) =>
+    request<PortfolioSummary>(`/api/portfolio/${id}/sync`, { method: "POST" }),
 };

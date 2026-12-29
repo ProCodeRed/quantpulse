@@ -1,6 +1,7 @@
 import csv
 import io
 
+import yfinance as yf
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -8,10 +9,64 @@ from sqlalchemy.orm import Session
 from ..auth import get_current_user
 from ..database import get_db
 from ..ml_engine import analyze_symbol, get_active_model
-from ..models import PortfolioPosition, Symbol, User
+from ..models import PortfolioPosition, PriceBar, Symbol, TrainingRun, User
 from ..schemas import PortfolioSummaryOut, PositionCreate, PositionOut, PositionUpdate
+from .data import _normalize_df, _upsert_bars
 
 router = APIRouter(prefix="/api/portfolio", tags=["Portfolio"])
+
+
+def _try_sync_symbol_live(db: Session, ticker_clean: str, preferred_currency: str | None = None) -> tuple[Symbol | None, int]:
+    """Fetch live OHLCV candles from Yahoo Finance for a ticker and upsert into DB."""
+    try:
+        yf_ticker = yf.Ticker(ticker_clean)
+        hist = yf_ticker.history(period="1y", auto_adjust=False)
+        if hist is None or hist.empty:
+            return None, 0
+        rows = _normalize_df(hist.reset_index())
+    except Exception:
+        return None, 0
+
+    sym = db.query(Symbol).filter(Symbol.ticker == ticker_clean).first()
+    if not sym:
+        inferred_market = "NSE" if ticker_clean.endswith(".NS") else "BSE" if ticker_clean.endswith(".BO") else "US"
+        inferred_currency = (
+            "INR"
+            if inferred_market in ("NSE", "BSE")
+            else (preferred_currency.upper() if preferred_currency else "USD")
+        )
+        short_name = ticker_clean
+        try:
+            info = yf_ticker.info or {}
+            short_name = str(info.get("shortName") or info.get("longName") or ticker_clean)[:120]
+            if not preferred_currency and info.get("currency"):
+                inferred_currency = str(info["currency"]).upper()[:10]
+        except Exception:
+            pass
+
+        sym = Symbol(
+            ticker=ticker_clean,
+            name=short_name,
+            market=inferred_market,
+            sector="Equity",
+            currency=inferred_currency,
+        )
+        db.add(sym)
+        db.commit()
+        db.refresh(sym)
+
+    ingested = _upsert_bars(db, sym, rows, source="yfinance")
+    db.add(
+        TrainingRun(
+            ticker=ticker_clean,
+            action="yfinance_sync",
+            rows_ingested=ingested,
+            promoted=False,
+            summary=f"Auto-synced {ingested} live candles for portfolio holding {ticker_clean}.",
+        )
+    )
+    db.commit()
+    return sym, ingested
 
 
 def _to_usd(amount: float, currency: str, usd_to_inr: float) -> float:
@@ -193,10 +248,17 @@ def add_position(
 ):
     ticker_clean = payload.ticker.strip().upper()
     sym = db.query(Symbol).filter(Symbol.ticker == ticker_clean).first()
+    if not sym:
+        sym, _ = _try_sync_symbol_live(db, ticker_clean, preferred_currency=payload.currency)
+
     inferred_currency = (
-        payload.currency.upper()
-        if payload.currency
-        else (sym.currency if sym else ("INR" if ticker_clean.endswith(".NS") or ticker_clean.endswith(".BO") else "USD"))
+        sym.currency.upper()
+        if sym
+        else (
+            payload.currency.upper()
+            if payload.currency
+            else ("INR" if ticker_clean.endswith(".NS") or ticker_clean.endswith(".BO") else "USD")
+        )
     )
 
     pos = PortfolioPosition(
@@ -209,6 +271,31 @@ def add_position(
         notes=payload.notes.strip(),
     )
     db.add(pos)
+    db.commit()
+    return _compute_portfolio(db, current_user)
+
+
+@router.post("/{position_id}/sync", response_model=PortfolioSummaryOut)
+def sync_position_live(
+    position_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    pos = (
+        db.query(PortfolioPosition)
+        .filter(PortfolioPosition.id == position_id, PortfolioPosition.user_id == current_user.id)
+        .first()
+    )
+    if not pos:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
+
+    sym, ingested = _try_sync_symbol_live(db, pos.ticker, preferred_currency=pos.currency)
+    if not sym or ingested == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No live candles found on Yahoo Finance for '{pos.ticker}'. For Indian NSE stocks, use '.NS' (e.g., INFY.NS).",
+        )
+    pos.currency = sym.currency.upper()
     db.commit()
     return _compute_portfolio(db, current_user)
 

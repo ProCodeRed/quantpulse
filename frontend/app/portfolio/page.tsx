@@ -9,6 +9,7 @@ import {
   Download,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -44,6 +45,8 @@ export default function PortfolioPage() {
   const [buyDate, setBuyDate] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
+  const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -120,6 +123,22 @@ export default function PortfolioPage() {
     await load();
   };
 
+  const handleSyncPosition = async (pos: PortfolioPosition) => {
+    setSyncingId(pos.id);
+    setError(null);
+    setBanner(null);
+    try {
+      const updated = await api.syncPosition(pos.id);
+      setData(updated);
+      setBanner(`Synced live market data & ML signal for ${pos.ticker}.`);
+      setTimeout(() => setBanner(null), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Could not sync live data for ${pos.ticker}.`);
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
   const pnlUp = (data?.total_unrealized_pnl_usd || 0) >= 0;
 
   return (
@@ -164,6 +183,17 @@ export default function PortfolioPage() {
             </button>
           </div>
         </div>
+
+        {banner && (
+          <div className="card px-4 py-3 text-xs font-medium" style={{ background: "var(--buy-soft)", color: "var(--buy)", borderColor: "transparent" }}>
+            {banner}
+          </div>
+        )}
+        {error && !showModal && (
+          <div className="card px-4 py-3 text-xs" style={{ background: "var(--sell-soft)", color: "var(--sell)", borderColor: "transparent" }}>
+            {error}
+          </div>
+        )}
 
         {!data ? (
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -402,9 +432,15 @@ export default function PortfolioPage() {
                                 {p.has_ml_data ? (
                                   <SignalBadge signal={p.signal} confidence={p.confidence} size="sm" />
                                 ) : (
-                                  <span className="text-[11px]" style={{ color: "var(--muted)" }}>
-                                    No data
-                                  </span>
+                                  <button
+                                    onClick={() => handleSyncPosition(p)}
+                                    disabled={syncingId === p.id}
+                                    className="btn-ghost px-2.5 py-1 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                    style={{ color: "var(--blue)" }}
+                                  >
+                                    <RefreshCw className={`h-3 w-3 ${syncingId === p.id ? "animate-spin" : ""}`} />
+                                    {syncingId === p.id ? "Syncing..." : "Sync Live"}
+                                  </button>
                                 )}
                               </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">

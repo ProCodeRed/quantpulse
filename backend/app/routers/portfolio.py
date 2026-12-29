@@ -1,0 +1,285 @@
+import csv
+import io
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from ..auth import get_current_user
+from ..database import get_db
+from ..ml_engine import analyze_symbol, get_active_model
+from ..models import PortfolioPosition, Symbol, User
+from ..schemas import PortfolioSummaryOut, PositionCreate, PositionOut, PositionUpdate
+
+router = APIRouter(prefix="/api/portfolio", tags=["Portfolio"])
+
+
+def _to_usd(amount: float, currency: str, usd_to_inr: float) -> float:
+    if currency.upper() == "INR":
+        return amount / max(usd_to_inr, 1.0)
+    return amount
+
+
+def _build_recommendation(
+    signal: str,
+    pnl_pct: float,
+    current_price: float,
+    stop_loss: float | None,
+    take_profit: float | None,
+    has_ml_data: bool,
+) -> tuple[str, str]:
+    if not has_ml_data:
+        return "Sync data for ML signal", "neutral"
+    if stop_loss is not None and current_price <= stop_loss:
+        return "Stop-Loss Breached — Review Exit", "warning"
+    if take_profit is not None and current_price >= take_profit:
+        return "Target Reached — Lock Profit", "bullish"
+    if signal == "SELL":
+        return ("Trim / Lock Profit" if pnl_pct > 2 else "Exit Warning — Cut Risk"), "warning"
+    if signal == "BUY":
+        return ("Average Down / Add" if pnl_pct < -2 else "Scale In / Strong Hold"), "bullish"
+    return "Hold Position", "neutral"
+
+
+def _compute_portfolio(db: Session, user: User, usd_to_inr: float = 84.0) -> PortfolioSummaryOut:
+    positions = (
+        db.query(PortfolioPosition)
+        .filter(PortfolioPosition.user_id == user.id)
+        .order_by(PortfolioPosition.created_at.asc())
+        .all()
+    )
+    mv = get_active_model(db)
+    symbols_by_ticker = {s.ticker: s for s in db.query(Symbol).all()}
+
+    enriched: list[dict] = []
+    total_mv_usd = 0.0
+    total_cost_usd = 0.0
+    exit_alerts = add_signals = hold_count = 0
+
+    for pos in positions:
+        sym = symbols_by_ticker.get(pos.ticker)
+        has_ml = False
+        name = pos.ticker
+        currency = pos.currency.upper()
+        current_price = pos.avg_buy_price
+        signal = "HOLD"
+        confidence = 0.0
+        stop_loss = None
+        take_profit = None
+        rsi_14 = None
+
+        if sym:
+            name = sym.name
+            currency = sym.currency.upper()
+            summary, _, _ = analyze_symbol(db, sym, mv, series_limit=1)
+            if summary.last_close is not None:
+                has_ml = mv is not None
+                current_price = summary.last_close
+                signal = summary.signal
+                confidence = summary.confidence
+                stop_loss = summary.stop_loss
+                take_profit = summary.take_profit
+                rsi_14 = summary.rsi_14
+
+        cost_basis = pos.shares * pos.avg_buy_price
+        market_value = pos.shares * current_price
+        pnl = market_value - cost_basis
+        pnl_pct = (pnl / max(cost_basis, 1e-9)) * 100
+
+        cost_usd = _to_usd(cost_basis, currency, usd_to_inr)
+        mv_usd = _to_usd(market_value, currency, usd_to_inr)
+        total_cost_usd += cost_usd
+        total_mv_usd += mv_usd
+
+        rec, alert = _build_recommendation(signal, pnl_pct, current_price, stop_loss, take_profit, has_ml)
+        if alert == "warning":
+            exit_alerts += 1
+        elif signal == "BUY":
+            add_signals += 1
+        else:
+            hold_count += 1
+
+        enriched.append(
+            {
+                "pos": pos,
+                "name": name,
+                "currency": currency,
+                "current_price": current_price,
+                "cost_basis": cost_basis,
+                "market_value": market_value,
+                "cost_usd": cost_usd,
+                "mv_usd": mv_usd,
+                "pnl": pnl,
+                "pnl_pct": pnl_pct,
+                "signal": signal,
+                "confidence": confidence,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "rsi_14": rsi_14,
+                "recommendation": rec,
+                "alert_level": alert,
+                "has_ml_data": has_ml,
+            }
+        )
+
+    out_positions: list[PositionOut] = []
+    for item in enriched:
+        pos = item["pos"]
+        alloc = (item["mv_usd"] / max(total_mv_usd, 1e-9)) * 100 if total_mv_usd > 0 else 0.0
+        out_positions.append(
+            PositionOut(
+                id=pos.id,
+                ticker=pos.ticker,
+                name=item["name"],
+                currency=item["currency"],
+                shares=round(pos.shares, 4),
+                avg_buy_price=round(pos.avg_buy_price, 2),
+                buy_date=pos.buy_date,
+                notes=pos.notes,
+                current_price=round(item["current_price"], 2),
+                cost_basis=round(item["cost_basis"], 2),
+                market_value=round(item["market_value"], 2),
+                market_value_usd=round(item["mv_usd"], 2),
+                cost_basis_usd=round(item["cost_usd"], 2),
+                unrealized_pnl=round(item["pnl"], 2),
+                unrealized_pnl_pct=round(item["pnl_pct"], 2),
+                allocation_pct=round(alloc, 1),
+                signal=item["signal"],
+                confidence=round(item["confidence"], 4),
+                stop_loss=item["stop_loss"],
+                take_profit=item["take_profit"],
+                rsi_14=item["rsi_14"],
+                recommendation=item["recommendation"],
+                alert_level=item["alert_level"],
+                has_ml_data=item["has_ml_data"],
+                created_at=pos.created_at,
+                updated_at=pos.updated_at,
+            )
+        )
+
+    total_pnl_usd = total_mv_usd - total_cost_usd
+    total_ret_pct = (total_pnl_usd / max(total_cost_usd, 1e-9)) * 100 if total_cost_usd > 0 else 0.0
+
+    return PortfolioSummaryOut(
+        base_currency="USD",
+        usd_to_inr_rate=usd_to_inr,
+        total_positions=len(out_positions),
+        total_cost_basis_usd=round(total_cost_usd, 2),
+        total_market_value_usd=round(total_mv_usd, 2),
+        total_unrealized_pnl_usd=round(total_pnl_usd, 2),
+        total_return_pct=round(total_ret_pct, 2),
+        exit_alerts_count=exit_alerts,
+        add_signals_count=add_signals,
+        hold_count=hold_count,
+        active_model_version=mv.version_tag if mv else None,
+        positions=out_positions,
+    )
+
+
+@router.get("", response_model=PortfolioSummaryOut)
+def get_portfolio(
+    usd_to_inr: float = Query(84.0, ge=10.0, le=200.0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _compute_portfolio(db, current_user, usd_to_inr=usd_to_inr)
+
+
+@router.post("", response_model=PortfolioSummaryOut, status_code=status.HTTP_201_CREATED)
+def add_position(
+    payload: PositionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ticker_clean = payload.ticker.strip().upper()
+    sym = db.query(Symbol).filter(Symbol.ticker == ticker_clean).first()
+    inferred_currency = (
+        payload.currency.upper()
+        if payload.currency
+        else (sym.currency if sym else ("INR" if ticker_clean.endswith(".NS") or ticker_clean.endswith(".BO") else "USD"))
+    )
+
+    pos = PortfolioPosition(
+        user_id=current_user.id,
+        ticker=ticker_clean,
+        shares=payload.shares,
+        avg_buy_price=payload.avg_buy_price,
+        currency=inferred_currency,
+        buy_date=payload.buy_date,
+        notes=payload.notes.strip(),
+    )
+    db.add(pos)
+    db.commit()
+    return _compute_portfolio(db, current_user)
+
+
+@router.patch("/{position_id}", response_model=PortfolioSummaryOut)
+def update_position(
+    position_id: int,
+    payload: PositionUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    pos = (
+        db.query(PortfolioPosition)
+        .filter(PortfolioPosition.id == position_id, PortfolioPosition.user_id == current_user.id)
+        .first()
+    )
+    if not pos:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
+    if payload.shares is not None:
+        pos.shares = payload.shares
+    if payload.avg_buy_price is not None:
+        pos.avg_buy_price = payload.avg_buy_price
+    if payload.currency is not None:
+        pos.currency = payload.currency.upper()
+    if "buy_date" in payload.model_fields_set:
+        pos.buy_date = payload.buy_date
+    if payload.notes is not None:
+        pos.notes = payload.notes.strip()
+    db.commit()
+    return _compute_portfolio(db, current_user)
+
+
+@router.delete("/{position_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_position(
+    position_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    pos = (
+        db.query(PortfolioPosition)
+        .filter(PortfolioPosition.id == position_id, PortfolioPosition.user_id == current_user.id)
+        .first()
+    )
+    if not pos:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
+    db.delete(pos)
+    db.commit()
+
+
+@router.get("/export.csv")
+def export_portfolio_csv(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    summary = _compute_portfolio(db, current_user)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Ticker", "Name", "Currency", "Shares", "AvgBuyPrice", "CurrentPrice",
+        "CostBasis", "MarketValue", "UnrealizedPnL", "UnrealizedPnLPct",
+        "AllocationPct", "MLSignal", "Confidence", "StopLoss", "TakeProfit", "Recommendation",
+    ])
+    for p in summary.positions:
+        writer.writerow([
+            p.ticker, p.name, p.currency, p.shares, p.avg_buy_price, p.current_price,
+            p.cost_basis, p.market_value, p.unrealized_pnl, p.unrealized_pnl_pct,
+            p.allocation_pct, p.signal, p.confidence, p.stop_loss, p.take_profit, p.recommendation,
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="quantpulse-portfolio.csv"'},
+    )

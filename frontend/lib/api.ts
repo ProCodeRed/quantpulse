@@ -4,6 +4,7 @@ import type {
   IngestResult,
   ModelVersion,
   Overview,
+  PortfolioSummary,
   SymbolSignalSummary,
   TickerAnalysis,
   TokenResponse,
@@ -158,4 +159,36 @@ export const api = {
     }),
   activateModel: (modelId: number) =>
     request<ModelVersion>(`/api/models/${modelId}/activate`, { method: "POST" }),
+
+  // Current Portfolio Holdings
+  getPortfolio: (usdToInr = 84) =>
+    request<PortfolioSummary>(`/api/portfolio?usd_to_inr=${usdToInr}`),
+  addPosition: (payload: {
+    ticker: string;
+    shares: number;
+    avg_buy_price: number;
+    currency?: string;
+    buy_date?: string | null;
+    notes?: string;
+  }) =>
+    request<PortfolioSummary>("/api/portfolio", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updatePosition: (
+    id: number,
+    payload: {
+      shares?: number;
+      avg_buy_price?: number;
+      currency?: string;
+      buy_date?: string | null;
+      notes?: string;
+    }
+  ) =>
+    request<PortfolioSummary>(`/api/portfolio/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deletePosition: (id: number) =>
+    request<void>(`/api/portfolio/${id}`, { method: "DELETE" }),
 };

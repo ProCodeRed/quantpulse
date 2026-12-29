@@ -30,6 +30,7 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     watchlists = relationship("WatchlistItem", back_populates="user", cascade="all, delete-orphan")
+    positions = relationship("PortfolioPosition", back_populates="user", cascade="all, delete-orphan")
 
 
 class Symbol(Base):
@@ -122,3 +123,20 @@ class TrainingRun(Base):
     promoted = Column(Boolean, default=False, nullable=False)
     summary = Column(Text, default="", nullable=False)
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PortfolioPosition(Base):
+    __tablename__ = "portfolio_positions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticker = Column(String(24), index=True, nullable=False)
+    shares = Column(Float, nullable=False)
+    avg_buy_price = Column(Float, nullable=False)
+    currency = Column(String(10), default="USD", nullable=False)
+    buy_date = Column(Date, nullable=True)
+    notes = Column(String(255), default="", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    user = relationship("User", back_populates="positions")

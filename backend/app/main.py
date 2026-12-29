@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .database import Base, DATABASE_URL, SessionLocal, engine
 from .ml_engine import get_active_model
-from .routers import auth, data, models, signals
+from .routers import auth, data, models, portfolio, signals
 from .seed import seed_quantpulse
 
 
@@ -58,5 +58,6 @@ def health_check():
 
 app.include_router(auth.router)
 app.include_router(signals.router)
+app.include_router(portfolio.router)
 app.include_router(data.router)
 app.include_router(models.router)

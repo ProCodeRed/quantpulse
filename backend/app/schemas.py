@@ -227,3 +227,65 @@ class OverviewOut(BaseModel):
     sell_count: int
     symbols: list[SymbolSignalSummary]
     recent_runs: list[TrainingRunOut]
+
+
+# --- Portfolio Holdings ---
+class PositionCreate(BaseModel):
+    ticker: str = Field(..., min_length=1, max_length=24)
+    shares: float = Field(..., gt=0)
+    avg_buy_price: float = Field(..., gt=0)
+    currency: Optional[str] = Field(None, max_length=10)
+    buy_date: Optional[date] = None
+    notes: str = Field("", max_length=255)
+
+
+class PositionUpdate(BaseModel):
+    shares: Optional[float] = Field(None, gt=0)
+    avg_buy_price: Optional[float] = Field(None, gt=0)
+    currency: Optional[str] = Field(None, max_length=10)
+    buy_date: Optional[date] = None
+    notes: Optional[str] = Field(None, max_length=255)
+
+
+class PositionOut(BaseModel):
+    id: int
+    ticker: str
+    name: str
+    currency: str
+    shares: float
+    avg_buy_price: float
+    buy_date: Optional[date] = None
+    notes: str
+    current_price: float
+    cost_basis: float
+    market_value: float
+    market_value_usd: float
+    cost_basis_usd: float
+    unrealized_pnl: float
+    unrealized_pnl_pct: float
+    allocation_pct: float
+    signal: SignalLabel
+    confidence: float
+    stop_loss: Optional[float] = None
+    take_profit: Optional[float] = None
+    rsi_14: Optional[float] = None
+    recommendation: str
+    alert_level: Literal["bullish", "neutral", "warning"]
+    has_ml_data: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PortfolioSummaryOut(BaseModel):
+    base_currency: str = "USD"
+    usd_to_inr_rate: float
+    total_positions: int
+    total_cost_basis_usd: float
+    total_market_value_usd: float
+    total_unrealized_pnl_usd: float
+    total_return_pct: float
+    exit_alerts_count: int
+    add_signals_count: int
+    hold_count: int
+    active_model_version: Optional[str] = None
+    positions: list[PositionOut]

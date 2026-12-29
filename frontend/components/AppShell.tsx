@@ -7,6 +7,7 @@ import {
   Activity,
   AlertTriangle,
   BrainCircuit,
+  Briefcase,
   CandlestickChart,
   DatabaseZap,
   FlaskConical,
@@ -20,6 +21,7 @@ import { useAuth, useTheme } from "@/lib/providers";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Market Signals", icon: Activity },
+  { href: "/portfolio", label: "My Portfolio", icon: Briefcase },
   { href: "/analyzer", label: "Entry / Exit Analyzer", icon: CandlestickChart },
   { href: "/backtest", label: "Backtest Lab", icon: FlaskConical },
   { href: "/data", label: "Data & CSV Upload", icon: DatabaseZap },

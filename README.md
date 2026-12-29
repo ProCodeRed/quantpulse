@@ -9,6 +9,7 @@
 
 ## Key Features
 
+- **Current Portfolio Tracker (`/portfolio`)** — Track real holdings (shares, avg buy price, mixed USD/INR FX normalization) with live unrealized P&L, allocation donut chart, ATR stop-loss/take-profit alerts, ML guidance (`Trim / Lock Profit`, `Exit Warning`, `Average Down / Add`, `Hold`), and CSV export.
 - **Entry / Exit Signal Engine (`BUY` / `HOLD` / `SELL`)** — Predicts directional swing setups with class probabilities and **ATR-calibrated Entry, Stop-Loss (`1.8×ATR`), Take-Profit (`3.2×ATR`), and Risk:Reward** ratios.
 - **16 Engineered Technical Features** — Returns (`1/3/5/10d`), EMA spreads (`9/21/50`), RSI-14 + RSI delta, normalized MACD & histogram, Bollinger Band position & width, ATR volatility %, volume z-score, and intraday range.
 - **Self-Trainable ML Pipeline** — Train **Random Forest**, **Gradient Boosting**, or **Extra Trees** classifiers on demand with strict **chronological 80/20 splits** (preventing look-ahead bias).
@@ -60,6 +61,7 @@ cd backend
 | `GET` | `/api/health` | Status, DB driver (`sqlite`/`postgresql`), active model version |
 | `POST` | `/api/auth/register` / `/login` | JWT authentication |
 | `GET` | `/api/overview` | Active champion model, signal counts, ticker matrix, recent runs |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/portfolio` | Current holdings tracker with live P&L & ML guidance (+ `/export.csv`) |
 | `GET` | `/api/symbols/{ticker}/analyze` | OHLCV + indicators + BUY/HOLD/SELL probability series + reasons |
 | `POST` | `/api/symbols/{ticker}/backtest` | Strategy vs. Buy & Hold simulation with trade log |
 | `POST` | `/api/data/upload-csv` | Upload custom OHLCV CSV + optional auto-retrain |

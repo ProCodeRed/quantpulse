@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from .auth import hash_password
 from .ml_engine import get_active_model, train_and_register_model
-from .models import PriceBar, Symbol, TrainingRun, User, WatchlistItem
+from .models import PortfolioPosition, PriceBar, Symbol, TrainingRun, User, WatchlistItem
 
 DEMO_EMAIL = "demo@quantpulse.ai"
 DEMO_PASSWORD = "QuantPulse123!"
@@ -97,6 +97,26 @@ def seed_quantpulse(db: Session) -> None:
     if db.query(WatchlistItem).filter(WatchlistItem.user_id == user.id).count() == 0:
         for sym in created_symbols[:3]:
             db.add(WatchlistItem(user_id=user.id, symbol_id=sym.id, notes="Core watchlist"))
+
+    # Seed starter current portfolio holdings for demo account
+    if db.query(PortfolioPosition).filter(PortfolioPosition.user_id == user.id).count() == 0:
+        starter_holdings = [
+            ("NVDA", 15, 148.50, "USD", date.today() - timedelta(days=95), "AI compute core position"),
+            ("AAPL", 22, 198.20, "USD", date.today() - timedelta(days=140), "Long-term compounder"),
+            ("RELIANCE.NS", 40, 1295.00, "INR", date.today() - timedelta(days=75), "India large-cap anchor"),
+        ]
+        for ticker, shares, avg_price, curr, bdate, note in starter_holdings:
+            db.add(
+                PortfolioPosition(
+                    user_id=user.id,
+                    ticker=ticker,
+                    shares=shares,
+                    avg_buy_price=avg_price,
+                    currency=curr,
+                    buy_date=bdate,
+                    notes=note,
+                )
+            )
 
     db.commit()
 

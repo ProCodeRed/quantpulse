@@ -183,3 +183,47 @@ export function currencySymbol(currency: string): string {
   if (currency === "GBP") return "£";
   return "$";
 }
+
+export interface PortfolioPosition {
+  id: number;
+  ticker: string;
+  name: string;
+  currency: string;
+  shares: number;
+  avg_buy_price: number;
+  buy_date: string | null;
+  notes: string;
+  current_price: number;
+  cost_basis: number;
+  market_value: number;
+  market_value_usd: number;
+  cost_basis_usd: number;
+  unrealized_pnl: number;
+  unrealized_pnl_pct: number;
+  allocation_pct: number;
+  signal: SignalLabel;
+  confidence: number;
+  stop_loss: number | null;
+  take_profit: number | null;
+  rsi_14: number | null;
+  recommendation: string;
+  alert_level: "bullish" | "neutral" | "warning";
+  has_ml_data: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PortfolioSummary {
+  base_currency: string;
+  usd_to_inr_rate: number;
+  total_positions: number;
+  total_cost_basis_usd: number;
+  total_market_value_usd: number;
+  total_unrealized_pnl_usd: number;
+  total_return_pct: number;
+  exit_alerts_count: number;
+  add_signals_count: number;
+  hold_count: number;
+  active_model_version: string | null;
+  positions: PortfolioPosition[];
+}

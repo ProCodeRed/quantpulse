@@ -108,6 +108,36 @@ class QuantPulseAPITest(unittest.TestCase):
         self.assertEqual(exp.status_code, 200)
         self.assertIn("text/csv", exp.headers["content-type"])
 
+    def test_portfolio_crud_and_export(self):
+        pf = self.client.get("/api/portfolio", headers=self.headers)
+        self.assertEqual(pf.status_code, 200)
+        self.assertGreaterEqual(pf.json()["total_positions"], 3)
+
+        added = self.client.post(
+            "/api/portfolio",
+            headers=self.headers,
+            json={"ticker": "MSFT", "shares": 5, "avg_buy_price": 350.0, "notes": "Test swing"},
+        )
+        self.assertEqual(added.status_code, 201, added.text)
+        msft = [p for p in added.json()["positions"] if p["ticker"] == "MSFT"][-1]
+        self.assertTrue(msft["has_ml_data"])
+        self.assertIn(msft["signal"], ("BUY", "HOLD", "SELL"))
+
+        updated = self.client.patch(
+            f"/api/portfolio/{msft['id']}",
+            headers=self.headers,
+            json={"shares": 8, "avg_buy_price": 345.0},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertTrue(any(p["id"] == msft["id"] and p["shares"] == 8 for p in updated.json()["positions"]))
+
+        exp = self.client.get("/api/portfolio/export.csv", headers=self.headers)
+        self.assertEqual(exp.status_code, 200)
+        self.assertIn("text/csv", exp.headers["content-type"])
+
+        deleted = self.client.delete(f"/api/portfolio/{msft['id']}", headers=self.headers)
+        self.assertEqual(deleted.status_code, 204)
+
 
 if __name__ == "__main__":
     unittest.main()

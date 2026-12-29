@@ -138,6 +138,34 @@ class QuantPulseAPITest(unittest.TestCase):
         deleted = self.client.delete(f"/api/portfolio/{msft['id']}", headers=self.headers)
         self.assertEqual(deleted.status_code, 204)
 
+    def test_market_feed_routing_us_and_india(self):
+        from unittest.mock import patch
+        from app import market_feed
+        from app.config import settings
+
+        feeds = self.client.get("/api/portfolio/feeds", headers=self.headers)
+        self.assertEqual(feeds.status_code, 200)
+        self.assertIn("us_feed", feeds.json())
+        self.assertIn("india_feed", feeds.json())
+
+        orig_fh, orig_td = settings.FINNHUB_API_KEY, settings.TWELVEDATA_API_KEY
+        try:
+            settings.FINNHUB_API_KEY = "demo-fh"
+            settings.TWELVEDATA_API_KEY = "demo-td"
+            market_feed._QUOTE_CACHE.clear()
+
+            with patch.object(market_feed, "_fetch_finnhub", return_value=market_feed.LiveQuote(210.5, 209.0, "finnhub_live")) as m_fh, \
+                 patch.object(market_feed, "_fetch_twelvedata", return_value=market_feed.LiveQuote(1250.0, 1245.0, "twelvedata_live")) as m_td:
+                us_q = market_feed.fetch_quote("AAPL")
+                in_q = market_feed.fetch_quote("RELIANCE.NS")
+                self.assertEqual(us_q.source, "finnhub_live")
+                self.assertEqual(in_q.source, "twelvedata_live")
+                m_fh.assert_called_once_with("AAPL")
+                m_td.assert_called_once_with("RELIANCE.NS")
+        finally:
+            settings.FINNHUB_API_KEY, settings.TWELVEDATA_API_KEY = orig_fh, orig_td
+            market_feed._QUOTE_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

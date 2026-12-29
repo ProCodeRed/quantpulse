@@ -26,3 +26,9 @@ services:
         value: ./model_artifacts
       - key: AUTO_RETRAIN_ON_INGEST
         value: "true"
+      - key: FINNHUB_API_KEY
+        sync: false
+      - key: TWELVEDATA_API_KEY
+        sync: false
+      - key: QUOTE_CACHE_TTL_SECONDS
+        value: "5"

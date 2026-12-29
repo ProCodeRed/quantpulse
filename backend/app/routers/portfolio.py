@@ -1,8 +1,7 @@
+import asyncio
 import csv
 import io
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
+import json
 from datetime import datetime, timezone
 
 import yfinance as yf
@@ -11,39 +10,14 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
-from ..database import get_db
+from ..database import SessionLocal, get_db
+from ..market_feed import active_feed_summary, fetch_quotes_batch
 from ..ml_engine import analyze_symbol, get_active_model
-from ..models import PortfolioPosition, PriceBar, Symbol, TrainingRun, User
+from ..models import PortfolioPosition, Symbol, TrainingRun, User
 from ..schemas import PortfolioSummaryOut, PositionCreate, PositionOut, PositionUpdate
 from .data import _normalize_df, _upsert_bars
 
 router = APIRouter(prefix="/api/portfolio", tags=["Portfolio"])
-
-_QUOTE_CACHE: dict[str, tuple[float, float, float | None]] = {}
-_CACHE_LOCK = threading.Lock()
-_CACHE_TTL_SECONDS = 15.0
-
-
-def _fetch_live_quote(ticker: str) -> tuple[float, float | None] | None:
-    """Return (last_price, prev_close) using Yahoo Finance fast_info with 15s cache."""
-    now = time.monotonic()
-    with _CACHE_LOCK:
-        cached = _QUOTE_CACHE.get(ticker)
-        if cached and (now - cached[0]) < _CACHE_TTL_SECONDS:
-            return cached[1], cached[2]
-    try:
-        fi = yf.Ticker(ticker).fast_info
-        last_p = fi.get("lastPrice") or fi.get("last_price")
-        prev_c = fi.get("previousClose") or fi.get("previous_close")
-        if last_p is None or float(last_p) <= 0:
-            return None
-        last_val = round(float(last_p), 2)
-        prev_val = round(float(prev_c), 2) if prev_c and float(prev_c) > 0 else None
-        with _CACHE_LOCK:
-            _QUOTE_CACHE[ticker] = (now, last_val, prev_val)
-        return last_val, prev_val
-    except Exception:
-        return None
 
 
 def _try_sync_symbol_live(db: Session, ticker_clean: str, preferred_currency: str | None = None) -> tuple[Symbol | None, int]:
@@ -141,14 +115,7 @@ def _compute_portfolio(
     mv = get_active_model(db)
     symbols_by_ticker = {s.ticker: s for s in db.query(Symbol).all()}
 
-    live_quotes: dict[str, tuple[float, float | None]] = {}
-    if live and positions:
-        unique_tickers = sorted({p.ticker for p in positions})
-        with ThreadPoolExecutor(max_workers=min(6, len(unique_tickers))) as pool:
-            results = list(pool.map(_fetch_live_quote, unique_tickers))
-        for t, q in zip(unique_tickers, results):
-            if q is not None:
-                live_quotes[t] = q
+    live_quotes = fetch_quotes_batch([p.ticker for p in positions]) if (live and positions) else {}
 
     enriched: list[dict] = []
     total_mv_usd = 0.0
@@ -188,11 +155,11 @@ def _compute_portfolio(
                 rsi_14 = summary.rsi_14
 
         if pos.ticker in live_quotes:
-            lq_price, lq_prev = live_quotes[pos.ticker]
-            current_price = lq_price
-            if lq_prev is not None:
-                prev_close = lq_prev
-            quote_source = "live_quote"
+            lq = live_quotes[pos.ticker]
+            current_price = lq.price
+            if lq.prev_close is not None:
+                prev_close = lq.prev_close
+            quote_source = lq.source
             live_count += 1
 
         day_change_pct = (
@@ -307,6 +274,44 @@ def _compute_portfolio(
         as_of=datetime.now(timezone.utc),
         active_model_version=mv.version_tag if mv else None,
         positions=out_positions,
+    )
+
+
+@router.get("/feeds")
+def get_market_feeds(current_user: User = Depends(get_current_user)):
+    return active_feed_summary()
+
+
+@router.get("/stream")
+async def stream_portfolio(
+    usd_to_inr: float = Query(84.0, ge=10.0, le=200.0),
+    interval: int = Query(5, ge=3, le=60),
+    current_user: User = Depends(get_current_user),
+):
+    """Low-latency Server-Sent Events stream pushing fresh portfolio quotes."""
+    user_id = current_user.id
+
+    async def event_gen():
+        while True:
+            db = SessionLocal()
+            try:
+                user_obj = db.query(User).filter(User.id == user_id).first()
+                if not user_obj:
+                    break
+                snapshot = _compute_portfolio(db, user_obj, usd_to_inr=usd_to_inr, live=True)
+                yield f"data: {json.dumps(snapshot.model_dump(mode='json'))}\n\n"
+            finally:
+                db.close()
+            await asyncio.sleep(interval)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

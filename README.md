@@ -9,7 +9,7 @@
 
 ## Key Features
 
-- **Current Portfolio Tracker (`/portfolio`)** — Track real holdings (shares, avg buy price, mixed USD/INR FX normalization) with live unrealized P&L, allocation donut chart, ATR stop-loss/take-profit alerts, ML guidance (`Trim / Lock Profit`, `Exit Warning`, `Average Down / Add`, `Hold`), and CSV export.
+- **Current Portfolio Tracker (`/portfolio`)** — Track real **US & Indian (NSE/BSE)** holdings with **5s SSE live quote streaming**, Day P&L, unrealized P&L, USD/INR FX normalization, allocation donut chart, ATR stop-loss/take-profit alerts, ML guidance, and CSV export. Supports optional low-latency **Finnhub** (US) and **Twelve Data** (NSE/BSE) API keys with automatic Yahoo Finance fallback.
 - **Entry / Exit Signal Engine (`BUY` / `HOLD` / `SELL`)** — Predicts directional swing setups with class probabilities and **ATR-calibrated Entry, Stop-Loss (`1.8×ATR`), Take-Profit (`3.2×ATR`), and Risk:Reward** ratios.
 - **16 Engineered Technical Features** — Returns (`1/3/5/10d`), EMA spreads (`9/21/50`), RSI-14 + RSI delta, normalized MACD & histogram, Bollinger Band position & width, ATR volatility %, volume z-score, and intraday range.
 - **Self-Trainable ML Pipeline** — Train **Random Forest**, **Gradient Boosting**, or **Extra Trees** classifiers on demand with strict **chronological 80/20 splits** (preventing look-ahead bias).

@@ -27,6 +27,9 @@ services:
       CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
       MODEL_ARTIFACTS_DIR: /app/model_artifacts
       AUTO_RETRAIN_ON_INGEST: "true"
+      FINNHUB_API_KEY: ${FINNHUB_API_KEY:-}
+      TWELVEDATA_API_KEY: ${TWELVEDATA_API_KEY:-}
+      QUOTE_CACHE_TTL_SECONDS: ${QUOTE_CACHE_TTL_SECONDS:-5}
     volumes:
       - quantpulse_models:/app/model_artifacts
     depends_on:

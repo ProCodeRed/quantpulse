@@ -19,7 +19,7 @@ import {
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { AppShell } from "@/components/AppShell";
 import { SignalBadge } from "@/components/SignalBadge";
-import { api } from "@/lib/api";
+import { api, getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/providers";
 import {
   currencySymbol,
@@ -36,8 +36,9 @@ export default function PortfolioPage() {
   const [symbols, setSymbols] = useState<SymbolSignalSummary[]>([]);
   const [usdToInr, setUsdToInr] = useState(84);
 
-  // Live quote polling
-  const [pollSeconds, setPollSeconds] = useState<number>(30); // 0 = off
+  // Live quote SSE streaming
+  const [pollSeconds, setPollSeconds] = useState<number>(5); // 0 = off
+  const [feeds, setFeeds] = useState<{ us_feed: string; india_feed: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [flashes, setFlashes] = useState<Record<number, "up" | "down">>({});
@@ -98,19 +99,63 @@ export default function PortfolioPage() {
   );
 
   useEffect(() => {
-    if (user) load(pollSeconds > 0).catch(() => {});
+    if (user) {
+      api.getMarketFeeds().then(setFeeds).catch(() => {});
+      load(pollSeconds > 0).catch(() => {});
+    }
   }, [user, usdToInr]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-refresh interval when Live mode is active
+  // Low-latency Server-Sent Events stream with Bearer auth (auto-reconnects on drop)
   useEffect(() => {
     if (!user || pollSeconds <= 0) return;
-    const id = setInterval(() => {
-      api
-        .getPortfolio(usdToInr, true)
-        .then(applySummary)
-        .catch(() => {});
-    }, pollSeconds * 1000);
-    return () => clearInterval(id);
+    const token = getStoredToken();
+    if (!token) return;
+
+    const controller = new AbortController();
+    let active = true;
+
+    async function connectStream() {
+      while (active && !controller.signal.aborted) {
+        try {
+          const res = await fetch(api.getPortfolioStreamUrl(usdToInr, pollSeconds), {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          if (!res.ok || !res.body) throw new Error("Stream unavailable");
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+
+          while (active && !controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const chunks = buffer.split("\n\n");
+            buffer = chunks.pop() || "";
+            for (const chunk of chunks) {
+              const line = chunk.trim();
+              if (line.startsWith("data:")) {
+                const jsonStr = line.slice(5).trim();
+                if (jsonStr) {
+                  applySummary(JSON.parse(jsonStr) as PortfolioSummary);
+                }
+              }
+            }
+          }
+        } catch {
+          if (controller.signal.aborted) break;
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
+    }
+
+    connectStream();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [user, usdToInr, pollSeconds, applySummary]);
 
   const openAdd = () => {
@@ -229,6 +274,7 @@ export default function PortfolioPage() {
                 style={{ color: "var(--text-secondary)" }}
                 title="Auto-refresh interval"
               >
+                <option value={5}>5s</option>
                 <option value={15}>15s</option>
                 <option value={30}>30s</option>
                 <option value={60}>60s</option>
@@ -284,9 +330,14 @@ export default function PortfolioPage() {
                 style={{ background: data.live_quotes_count > 0 ? "var(--buy)" : "var(--hold)" }}
               />
               {data.live_quotes_count > 0
-                ? `${data.live_quotes_count}/${data.total_positions} live intraday quotes via Yahoo Finance (15s cache)`
-                : "Showing stored daily bar closes — enable Live to fetch intraday quotes"}
+                ? `${data.live_quotes_count}/${data.total_positions} live quotes · SSE ${pollSeconds > 0 ? `${pollSeconds}s` : "paused"}`
+                : "Showing stored daily bar closes — enable Live to stream quotes"}
             </span>
+            {feeds && (
+              <span className="px-2 py-0.5 rounded-full" style={{ background: "var(--surface-2)", border: "1px solid var(--border)" }}>
+                US: <strong className="uppercase">{feeds.us_feed}</strong> · India: <strong className="uppercase">{feeds.india_feed}</strong>
+              </span>
+            )}
             {lastUpdated && <span className="font-mono">Updated {lastUpdated}</span>}
           </div>
         )}
@@ -542,12 +593,19 @@ export default function PortfolioPage() {
                                     {cur}
                                     {p.current_price.toFixed(2)}
                                   </span>
-                                  {p.quote_source === "live_quote" && (
+                                  {p.quote_source.endsWith("_live") || p.quote_source === "live_quote" ? (
                                     <span
-                                      className="h-1.5 w-1.5 rounded-full bg-emerald-400"
-                                      title="Live Yahoo Finance intraday quote"
-                                    />
-                                  )}
+                                      className="text-[9px] uppercase font-semibold px-1.5 py-0.5 rounded"
+                                      style={{ background: "var(--buy-soft)", color: "var(--buy)" }}
+                                      title={`Source: ${p.quote_source}`}
+                                    >
+                                      {p.quote_source === "finnhub_live"
+                                        ? "Finnhub"
+                                        : p.quote_source === "twelvedata_live"
+                                        ? "12Data"
+                                        : "Live"}
+                                    </span>
+                                  ) : null}
                                 </div>
                                 {p.day_change_pct != null && (
                                   <p

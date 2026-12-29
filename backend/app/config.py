@@ -21,11 +21,17 @@ class Settings:
         if origin.strip()
     ]
     MODEL_ARTIFACTS_DIR: str = os.getenv("MODEL_ARTIFACTS_DIR", "./model_artifacts")
+    # Optional: enable auto-retraining whenever new CSV/live data is ingested
     AUTO_RETRAIN_ON_INGEST: bool = os.getenv("AUTO_RETRAIN_ON_INGEST", "true").lower() in (
         "1",
         "true",
         "yes",
     )
+
+    # Low-latency market quote providers (optional — falls back to Yahoo Finance automatically)
+    FINNHUB_API_KEY: str = os.getenv("FINNHUB_API_KEY", "").strip()
+    TWELVEDATA_API_KEY: str = os.getenv("TWELVEDATA_API_KEY", "").strip()
+    QUOTE_CACHE_TTL_SECONDS: float = float(os.getenv("QUOTE_CACHE_TTL_SECONDS", "5"))
 
 
 settings = Settings()

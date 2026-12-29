@@ -193,4 +193,8 @@ export const api = {
     request<void>(`/api/portfolio/${id}`, { method: "DELETE" }),
   syncPosition: (id: number) =>
     request<PortfolioSummary>(`/api/portfolio/${id}/sync`, { method: "POST" }),
+  getMarketFeeds: () =>
+    request<{ us_feed: string; india_feed: string }>("/api/portfolio/feeds"),
+  getPortfolioStreamUrl: (usdToInr = 84, interval = 5) =>
+    `${API_BASE}/api/portfolio/stream?usd_to_inr=${usdToInr}&interval=${interval}`,
 };

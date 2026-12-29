@@ -1,0 +1,28 @@
+databases:
+  - name: quantpulse-db
+    plan: free
+    databaseName: quantpulse
+    user: quantpulse
+
+services:
+  - type: web
+    name: quantpulse-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: quantpulse-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false
+      - key: MODEL_ARTIFACTS_DIR
+        value: ./model_artifacts
+      - key: AUTO_RETRAIN_ON_INGEST
+        value: "true"
